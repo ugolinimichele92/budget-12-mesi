@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Budget a 12 mesi</title>
+<meta name="description" content="Gestione delle finanze personali con spese ricorrenti e previsione del saldo per i prossimi 12 mesi. I dati restano nel tuo Google Drive.">
+<meta name="theme-color" content="#bfe3ee" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1c24" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <a class="brand" href="#previsione">Budget a 12 mesi</a>
+    <div class="sync">
+      <span id="syncTxt">Non collegato</span>
+      <button id="btnAuth" class="ghost" type="button">Accedi con Google</button>
+    </div>
+  </div>
+  <nav class="tabs scroll" id="tabs">
+    <a href="#previsione">Previsione</a>
+    <a href="#movimenti">Movimenti</a>
+    <a href="#ricorrenti">Ricorrenti</a>
+    <a href="#conti">Conti</a>
+  </nav>
+</header>
+
+<main>
+  <!-- PREVISIONE -->
+  <section id="v-previsione" class="view">
+    <div class="hero band">
+      <div class="wrap">
+        <h1 id="finding">La tua previsione</h1>
+        <div class="kpis" id="kpis"></div>
+        <div class="chartbox"><svg id="chart" role="img" aria-label="Saldo previsto mese per mese"></svg></div>
+      </div>
+    </div>
+    <div class="band wrap cols">
+      <div>
+        <div class="head"><h2>Mese per mese</h2><button class="primary" type="button" data-add="plan">+ Spesa pianificata</button></div>
+        <div id="months"></div>
+      </div>
+      <aside>
+        <h2>Scadenze vicine</h2>
+        <p class="muted small">Prossime tre settimane e scadenze non ancora registrate.</p>
+        <div id="due"></div>
+        <h2 class="mt">Scenario</h2>
+        <p class="muted small">Spegni una voce per vedere come cambierebbe la previsione.</p>
+        <div id="scenario"></div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- MOVIMENTI -->
+  <section id="v-movimenti" class="view" hidden>
+    <div class="band wrap">
+      <div class="head">
+        <div class="monthnav">
+          <button class="ghost icon" id="mPrev" type="button" aria-label="Mese precedente">‹</button>
+          <h2 id="mLabel">Mese</h2>
+          <button class="ghost icon" id="mNext" type="button" aria-label="Mese successivo">›</button>
+        </div>
+        <button class="primary" type="button" data-add="tx">+ Movimento</button>
+      </div>
+      <div class="summary" id="mSum"></div>
+      <div class="cols">
+        <div>
+          <input id="q" type="search" placeholder="Cerca per descrizione o categoria" aria-label="Cerca movimenti">
+          <div id="txList"></div>
+        </div>
+        <aside>
+          <h2>Uscite per categoria</h2>
+          <div id="cats"></div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- RICORRENTI -->
+  <section id="v-ricorrenti" class="view" hidden>
+    <div class="band wrap">
+      <div class="head"><h2>Entrate e spese ricorrenti</h2><button class="primary" type="button" data-add="rec">+ Ricorrente</button></div>
+      <div class="summary" id="rSum"></div>
+      <div id="recList"></div>
+    </div>
+  </section>
+
+  <!-- CONTI -->
+  <section id="v-conti" class="view" hidden>
+    <div class="band wrap">
+      <div class="head"><h2>Conti</h2><button class="primary" type="button" data-add="acc">+ Conto</button></div>
+      <div id="accList"></div>
+      <h2 class="mt">Dati</h2>
+      <p class="muted" id="dataInfo"></p>
+      <div class="row wrapgap">
+        <button class="ghost" id="btnSync" type="button">Sincronizza ora</button>
+        <button class="ghost" id="btnCopy" type="button">Copia backup</button>
+        <button class="ghost" id="btnImport" type="button">Importa backup</button>
+        <button class="ghost" id="btnOut" type="button">Esci da Google</button>
+      </div>
+      <div id="importBox" hidden>
+        <textarea id="importTxt" rows="6" placeholder="Incolla qui il backup (testo JSON)"></textarea>
+        <button class="primary" id="btnDoImport" type="button">Unisci ai miei dati</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="empty" class="band wrap empty" hidden>
+    <h2>Iniziamo</h2>
+    <p>Crea un conto con il saldo di oggi, poi aggiungi entrate e spese ricorrenti (stipendio, affitto, bollette…). La previsione a 12 mesi si costruisce da sola.</p>
+    <div class="row wrapgap">
+      <button class="primary" type="button" data-add="acc">Crea il primo conto</button>
+      <button class="ghost" type="button" id="btnSample">Prova con dati di esempio</button>
+    </div>
+  </div>
+</main>
+
+<dialog id="dlg">
+  <form id="frm" novalidate>
+    <h2 id="dlgTitle">Nuovo</h2>
+    <div id="fields"></div>
+    <div class="row between">
+      <button class="danger" type="button" id="btnDel">Elimina</button>
+      <div class="row">
+        <button class="ghost" type="button" id="btnCancel">Annulla</button>
+        <button class="primary" type="submit">Salva</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" role="status" hidden></div>
+
+<datalist id="catList"></datalist>
+
+<script src="config.js"></script>
+<script src="drive.js"></script>
+<script src="app.js"></script>
+<script async defer src="https://accounts.google.com/gsi/client" onload="window.Drive&&Drive.gisLoaded()"></script>
+</body>
+</html>
