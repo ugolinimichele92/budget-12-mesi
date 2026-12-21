@@ -29,7 +29,9 @@
     <a href="#movimenti">Movimenti</a>
     <a href="#ricorrenti">Ricorrenti</a>
     <a href="#conti">Conti</a>
+    <a href="#famiglia">Famiglia</a>
   </nav>
+  <div class="chips scroll" id="ledgers" aria-label="Budget da mostrare"></div>
 </header>
 
 <main>
@@ -112,11 +114,26 @@
     </div>
   </section>
 
+  <!-- FAMIGLIA -->
+  <section id="v-famiglia" class="view" hidden>
+    <div class="band wrap">
+      <div id="famBody"></div>
+    </div>
+  </section>
+
+  <!-- ACCESSO -->
+  <section id="gate" class="band wrap empty" hidden>
+    <h1 id="gateTitle">Benvenuto</h1>
+    <p id="gateText"></p>
+    <div class="row wrapgap" id="gateActs"></div>
+  </section>
+
   <div id="empty" class="band wrap empty" hidden>
     <h2>Iniziamo</h2>
-    <p>Crea un conto con il saldo di oggi, poi aggiungi entrate e spese ricorrenti (stipendio, affitto, bollette…). La previsione a 12 mesi si costruisce da sola.</p>
+    <p id="emptyTxt">Crea un conto con il saldo di oggi, poi aggiungi entrate e spese ricorrenti (stipendio, affitto, bollette…). La previsione a 12 mesi si costruisce da sola.</p>
     <div class="row wrapgap">
       <button class="primary" type="button" data-add="acc">Crea il primo conto</button>
+      <button class="ghost" type="button" data-add="tx">Aggiungi una spesa</button>
       <button class="ghost" type="button" id="btnSample">Prova con dati di esempio</button>
     </div>
   </div>

@@ -120,3 +120,15 @@ dialog form{padding:20px}
 #toast button{color:var(--bg);text-decoration:underline;min-height:36px}
 textarea{margin-top:12px;font-family:ui-monospace,monospace;font-size:13px}
 @media(prefers-reduced-motion:no-preference){.item,button{transition:background .15s}}
+.chips{display:flex;gap:6px;padding:8px max(4vw,16px) 10px}
+.chips:empty{display:none}
+.chips button{flex:none;min-height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--line);background:var(--card);font-size:15px}
+.chips button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.note{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:15px;margin:14px 0}
+.inv{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto;gap:8px;align-items:end;margin:10px 0 6px}
+.inv label{margin-top:0}
+@media(max-width:600px){.inv{grid-template-columns:minmax(0,1fr)}}
+.who{font-size:13px;color:var(--muted)}
+.mem{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;padding:12px 0;border-top:1px solid var(--line);align-items:center}
+.mem .acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.mem .acts button{min-height:36px;font-size:14px}
