@@ -24,26 +24,26 @@ const fix = d => ({ v: 1, acc: (d && d.acc) || [], tx: (d && d.tx) || [], rec: (
 const APP_URL = location.origin + location.pathname;
 
 /* ---------- state ----------
-   L = budgets this person can open: { id, kind: 'local'|'member'|'common', name, email, owned, revoked, ownerEmail, data }
+   L = budgets this person can open: { id, kind: 'local'|'member'|'common', name, email, revoked, data, dirty }
    cur = id of the budget on screen, or 'all' for everything together. */
-let L = [], cur = 'all', ME = null, mode = 'boot';
+let L = [], cur = 'all', ME = null, MEMBERS = [], mode = 'boot';
 const ls = {
   get: (k, d) => { try { return JSON.parse(localStorage.getItem(k) || 'null') ?? d; } catch (e) { return d; } },
   set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 };
-const cacheKey = () => 'b12.cache.' + (ME ? ME.emailAddress.toLowerCase() : 'local');
 function saveCache() {
   if (mode === 'local') ls.set('b12.data', L[0].data);
-  else if (ME) ls.set(cacheKey(), { L: L.map(({ id, kind, name, email, owned, revoked, ownerEmail, data }) => ({ id, kind, name, email, owned, revoked, ownerEmail, data })), cur });
+  else if (ME) ls.set('b12.cache', { ME, MEMBERS, cur, L: L.map(({ id, kind, name, email, revoked, data, dirty }) => ({ id, kind, name, email, revoked, data, dirty })) });
 }
-const active = () => L.filter(l => !l.revoked || l.owned);
-const isAdmin = () => L.some(l => l.kind === 'common' && l.owned);
+const active = () => L.filter(l => !l.revoked);
+const isAdmin = () => !!(ME && ME.admin);
 const curL = () => L.find(l => l.id === cur);
 const shown = () => cur === 'all' ? active() : L.filter(l => l.id === cur);
-const lname = l => l.kind === 'common' ? 'Famiglia' : l.kind === 'local' ? 'Personale' : (ME && l.email && l.email.toLowerCase() === ME.emailAddress.toLowerCase() ? 'Io' : l.name);
+const mine = l => ME && l.email && l.email === ME.email;
+const lname = l => l.kind === 'common' ? 'Famiglia' : l.kind === 'local' ? 'Personale' : mine(l) ? 'Io' : l.name;
 const items = c => shown().flatMap(l => l.data[c].filter(x => !x.del).map(x => ({ ...x, _lid: l.id })));
 const sg = x => x.kind === 'in' ? +x.amount : -x.amount;
-const myLedger = () => L.find(l => l.kind === 'local') || L.find(l => l.kind === 'member' && ME && (l.email || '').toLowerCase() === ME.emailAddress.toLowerCase()) || active()[0];
+const myLedger = () => L.find(l => l.kind === 'local') || L.find(mine) || active()[0];
 
 function put(col, o, lid) {
   const l = L.find(x => x.id === (lid || o._lid || cur)) || myLedger();
@@ -75,8 +75,8 @@ function merge(a, b) {
 }
 const canon = d => JSON.stringify(COLS.map(c => [...((d && d[c]) || [])].sort((x, y) => x.id < y.id ? -1 : 1)));
 
-/* ---------- sync with Google Drive ---------- */
-let syncing = false, again = false, timer = 0, listed = false;
+/* ---------- sync with the family custodian (Apps Script) ---------- */
+let syncing = false, again = false, timer = 0;
 function setSync(t, btn) {
   $('#syncTxt').textContent = t;
   const b = $('#btnAuth');
@@ -84,90 +84,72 @@ function setSync(t, btn) {
 }
 function schedule() { clearTimeout(timer); timer = setTimeout(sync, 1200); }
 
-function fromFile(f, data) {
-  const p = f.appProperties || {};
-  return { id: f.id, kind: p.kind === 'common' ? 'common' : 'member', name: p.name || f.name.replace(/^Budget - |\.json$/g, ''), email: p.email || '', owned: !!f.ownedByMe, revoked: p.revoked === '1', fam: p.fam || '', ownerEmail: (f.owners && f.owners[0] && f.owners[0].emailAddress) || '', data };
-}
-
-async function syncOne(l) {
-  for (let i = 0; i < 3; i++) {
-    const m = await Drive.meta(l.id);
-    const remote = fix(await Drive.read(l.id));
-    const merged = merge(l.data, remote);
-    l.data = merged;
-    if (canon(merged) === canon(remote)) { l.dirty = false; return; }
-    const m2 = await Drive.meta(l.id);
-    if (m2.version !== m.version) continue;   // someone saved meanwhile: read again
-    await Drive.write(l.id, merged);
-    l.dirty = false;
-    return;
-  }
-}
-
 async function sync() {
   if (mode === 'local') { setSync('Solo su questo dispositivo'); return; }
-  if (!Drive.hasToken()) {
-    setSync(Drive.wasSigned() ? 'Da sincronizzare' : 'Non collegato', Drive.wasSigned() ? 'Riconnetti' : 'Accedi');
-    if (!L.length) gate('signin');
-    return;
-  }
+  if (!Api.signedIn()) { gate('signin'); return; }
   if (syncing) { again = true; return; }
   syncing = true; setSync('Sincronizzo…');
+  const sent = L.filter(l => l.dirty).map(l => ({ id: l.id, data: l.data, snap: canon(l.data) }));
   try {
-    if (!ME) {
-      ME = await Drive.me();
-      ls.set('b12.last', ME);
-      const c = ls.get(cacheKey(), null);
-      if (c && c.L) { L = c.L; cur = c.cur || 'all'; }
-    }
-    const files = await Drive.listLedgers();
-    const next = files.map(f => {
-      const old = L.find(l => l.id === f.id);
-      const n = fromFile(f, old ? old.data : blank());
-      n.dirty = old ? old.dirty : false;
-      return n;
+    const r = await Api.sync(sent.map(({ id, data }) => ({ id, data })));
+    ME = r.me; MEMBERS = r.members || [];
+    L = r.ledgers.map(s => {
+      const old = L.find(l => l.id === s.id);
+      const data = old ? merge(old.data, s.data) : s.data;
+      const out = sent.find(x => x.id === s.id);
+      // still dirty only if edited again while this request was travelling
+      const dirty = old ? (old.dirty && (!out || out.snap !== canon(old.data))) : false;
+      return { id: s.id, kind: s.kind, name: s.name, email: s.email, revoked: !!s.revoked, data, dirty };
     });
-    L = next;
-    listed = true;
-    for (const l of active()) await syncOne(l);
     if (!L.some(l => l.id === cur)) cur = 'all';
-    saveCache();
-    mode = 'drive';
-    if (!active().length) gate(canCreate() ? 'create' : 'invite');
-    else { gate(null); render(); }
+    mode = 'online';
+    saveCache(); gate(null); render();
     const t = new Date();
-    setSync('Salvato su Drive alle ' + pad(t.getHours()) + ':' + pad(t.getMinutes()));
+    setSync('Salvato alle ' + pad(t.getHours()) + ':' + pad(t.getMinutes()));
+    if (L.some(l => l.dirty)) schedule();
   } catch (e) {
-    if (e.code === 'auth') setSync('Accesso scaduto', 'Riconnetti');
-    else if (e.code === 'offline') setSync('Offline: salvato sul dispositivo');
-    else setSync('Errore Drive' + (e.status ? ' ' + e.status : ''), 'Riprova');
-    if (L.length) render();
+    if (e.code === 'session') { L = []; ME = null; try { localStorage.removeItem('b12.cache'); } catch (x) {} gate('signin'); }
+    else if (e.code === 'offline') setSync('Offline: salvato sul dispositivo', 'Riprova');
+    else setSync('Errore di salvataggio', 'Riprova');
   }
   syncing = false;
   if (again) { again = false; sync(); }
 }
-const canCreate = () => { const o = (window.CONFIG && CONFIG.OWNER_EMAIL || '').trim().toLowerCase(); return !o || (ME && ME.emailAddress.toLowerCase() === o); };
 
-Drive.onState(s => {
-  if (s === 'noconfig') { if (!Drive.configured()) startLocal(); return; }
-  sync();
+Api.onState((s, x) => {
+  if (s === 'noconfig') { if (!Api.configured()) startLocal(); return; }
+  if (s === 'ready' && !$('#gate').hidden) renderGateButton();
+  if (s === 'login') { migrateLocal(); sync().then(applyPending); }
+  if (s === 'loginerror') {
+    if (x && x.code === 'not_invited') gate('denied');
+    else toast(x && x.code === 'offline' ? 'Sei offline: riprova quando hai connessione' : 'Accesso non riuscito, riprova');
+  }
 });
-$('#btnAuth').addEventListener('click', signIn);
-async function signIn() {
-  if (!Drive.configured()) return;
-  if (Drive.hasToken()) { sync(); return; }
-  try { await Drive.signIn(); sync(); }
-  catch (e) { toast('Accesso a Google non riuscito'); }
-}
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Drive.hasToken()) sync(); });
-addEventListener('online', () => sync());
-const poll = setInterval(() => { if (document.visibilityState === 'visible' && mode === 'drive' && Drive.hasToken()) sync(); }, 60000);
+$('#btnAuth').addEventListener('click', () => sync());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && mode === 'online') sync(); });
+addEventListener('online', () => { if (mode === 'online') sync(); });
+const poll = setInterval(() => { if (document.visibilityState === 'visible' && mode === 'online') sync(); }, 60000);
 
 function startLocal() {
   mode = 'local';
-  L = [{ id: 'local', kind: 'local', name: 'Personale', owned: true, data: fix(ls.get('b12.data', null)) }];
+  L = [{ id: 'local', kind: 'local', name: 'Personale', data: fix(ls.get('b12.data', null)) }];
   cur = 'local';
   gate(null); setSync('Solo su questo dispositivo'); render();
+}
+// Data typed in "only this device" mode moves into your own budget at first login.
+function migrateLocal() {
+  const old = ls.get('b12.data', null);
+  if (!old || !COLS.some(c => (old[c] || []).length)) return;
+  ls.set('b12.pending', old);
+  try { localStorage.removeItem('b12.data'); } catch (e) {}
+}
+function applyPending() {
+  const p = ls.get('b12.pending', null), l = L.find(mine);
+  if (!p || !l) return;
+  for (const c of COLS) for (const x of p[c] || []) x.u = Date.now();
+  l.data = merge(l.data, fix(p)); l.dirty = true;
+  try { localStorage.removeItem('b12.pending'); } catch (e) {}
+  saveCache(); schedule();
 }
 
 /* ---------- access gate ---------- */
@@ -175,75 +157,45 @@ function gate(kind) {
   const on = !!kind;
   $('#gate').hidden = !on;
   $('#tabs').hidden = on; $('#ledgers').hidden = on;
-  if (on) { for (const v of VIEWS) $('#v-' + v).hidden = true; $('#empty').hidden = true; }
+  if (on) { for (const v of VIEWS) $('#v-' + v).hidden = true; $('#empty').hidden = true; setSync(''); }
   if (!on) return;
   const T = {
-    signin: ['Il budget di famiglia', 'Accedi con il tuo account Google. Vedrai il tuo budget personale e quello comune della famiglia. I dati restano nel Google Drive di chi gestisce la famiglia.', [['Accedi con Google', 'primary', signIn]]],
-    create: ['Crea il budget di famiglia', `Creeremo nel tuo Google Drive la cartella “Budget di famiglia”, con il tuo budget personale e quello comune. Poi potrai invitare i familiari dalla scheda Famiglia.`, [['Crea il budget di famiglia', 'primary', createFamily], ['Ho ricevuto un invito', 'ghost', pickShared]]],
-    invite: ['Ti hanno invitato?', `Hai fatto l’accesso come ${ME ? ME.emailAddress : ''}. Se hai ricevuto l’email di invito, tocca il pulsante e seleziona tutti i file “Budget” condivisi con te: va fatto solo la prima volta. Se non hai un invito, chiedilo a chi gestisce il budget di famiglia.`, [['Apri i file condivisi con me', 'primary', pickShared], ['Esci', 'ghost', signOut]]]
+    signin: ['Il budget di famiglia', 'Accedi con il tuo account Google: basta farlo una volta su questo dispositivo. Vedrai il tuo budget personale e quello comune della famiglia. I dati restano nel Google Drive di chi gestisce la famiglia.'],
+    denied: ['Non sei ancora stato invitato', 'Questo account Google non è nella lista della famiglia. Chiedi a chi gestisce il budget di invitarti con questa email, poi accedi di nuovo.']
   }[kind];
   $('#gateTitle').textContent = T[0];
   $('#gateText').textContent = T[1];
-  const box = $('#gateActs'); box.innerHTML = '';
-  for (const [label, cls, fn] of T[2]) { const b = document.createElement('button'); b.type = 'button'; b.className = cls; b.textContent = label; b.onclick = fn; box.appendChild(b); }
+  $('#gateActs').innerHTML = '<div id="gbtn"></div>';
+  renderGateButton();
 }
-
-async function createFamily() {
-  try {
-    setSync('Creo il budget…');
-    const fam = await Drive.createFolder('Budget di famiglia');
-    const name = (ME.displayName || ME.emailAddress.split('@')[0]).split(' ')[0];
-    const old = fix(ls.get('b12.data', null));   // data typed before Drive was set up
-    for (const c of COLS) for (const x of old[c]) x.u = Date.now();
-    await Drive.create('Budget - Famiglia (comune).json', fam.id, { b12: 'ledger', kind: 'common', fam: fam.id }, blank());
-    await Drive.create(`Budget - ${name}.json`, fam.id, { b12: 'ledger', kind: 'member', fam: fam.id, email: ME.emailAddress, name }, old);
-    toast('Budget di famiglia creato nel tuo Drive');
-    sync();
-  } catch (e) { toast('Non sono riuscito a creare i file su Drive' + (e.msg ? ': ' + e.msg : '')); setSync('Errore Drive', 'Riprova'); }
+function renderGateButton() { const el = $('#gbtn'); if (el) Api.renderButton(el); }
+async function signOut() {
+  await Api.logout();
+  ME = null; L = []; mode = 'online';
+  try { localStorage.removeItem('b12.cache'); } catch (e) {}
+  gate('signin');
 }
-async function pickShared() {
-  try {
-    const ids = await Drive.pick();
-    if (ids.length) { toast('File collegati, carico i dati…'); sync(); }
-  } catch (e) {
-    toast(e.code === 'nopicker' ? 'Manca la configurazione del selettore file (API_KEY e APP_ID in config.js)' : 'Selettore file non disponibile');
-  }
-}
-function signOut() { Drive.signOut(); try { localStorage.removeItem('b12.last'); } catch (e) {} ME = null; L = []; listed = false; mode = 'drive'; gate('signin'); sync(); }
 
 /* ---------- family (admin) ---------- */
 async function invite(name, email) {
-  const common = L.find(l => l.kind === 'common' && l.owned);
-  if (!common) return;
-  email = email.trim().toLowerCase(); name = name.trim();
+  email = String(email || '').trim().toLowerCase(); name = String(name || '').trim();
   if (!name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast('Scrivi nome ed email Google del familiare');
-  const msg = `Ciao ${name}, ti ho invitato nel nostro budget di famiglia. Apri l'app da questo link: ${APP_URL} — accedi con questo account Google e, la prima volta, tocca “Apri i file condivisi con me” e seleziona tutti i file “Budget”.`;
   try {
     setSync('Invio l’invito…');
-    let l = L.find(x => x.kind === 'member' && (x.email || '').toLowerCase() === email);
-    if (!l) {
-      const f = await Drive.create(`Budget - ${name}.json`, common.fam || undefined, { b12: 'ledger', kind: 'member', fam: common.fam || '', email, name }, blank());
-      l = fromFile(f, blank()); L.push(l);
-    } else if (l.revoked) {
-      await Drive.setProps(l.id, { revoked: '0' }); l.revoked = false;
-    }
-    await Drive.share(l.id, email, true, msg);
-    await Drive.share(common.id, email, false);
-    toast(`Invito inviato a ${email}`);
-    $('#invName').value = ''; $('#invEmail').value = '';
+    const r = await Api.invite(name, email, APP_URL);
+    toast(r.mailed ? `Invito inviato a ${email}` : `${name} è stato aggiunto`);
+    const a = $('#invName'), b = $('#invEmail'); if (a) a.value = ''; if (b) b.value = '';
     sync();
-  } catch (e) { toast('Invito non riuscito' + (e.msg ? ': ' + e.msg : '')); setSync('Errore Drive', 'Riprova'); }
+  } catch (e) { toast(e.code === 'offline' ? 'Sei offline' : 'Invito non riuscito'); setSync('Errore', 'Riprova'); }
 }
 async function revoke(id) {
-  const l = L.find(x => x.id === id), common = L.find(x => x.kind === 'common' && x.owned);
-  if (!l || !common) return;
+  const l = L.find(x => x.id === id);
+  if (!l) return;
   try {
-    await Drive.unshare(l.id, l.email);
-    await Drive.unshare(common.id, l.email);
-    await Drive.setProps(l.id, { revoked: '1' });
-    l.revoked = true; saveCache(); render();
+    await Api.revoke(l.email);
     toast(`${l.name} non ha più accesso. I suoi dati restano nel tuo Drive.`);
-  } catch (e) { toast('Revoca non riuscita' + (e.msg ? ': ' + e.msg : '')); }
+    sync();
+  } catch (e) { toast('Revoca non riuscita'); }
 }
 
 /* ---------- recurring occurrences & forecast ---------- */
@@ -317,7 +269,7 @@ function route() {
 addEventListener('hashchange', route);
 
 const tagL = x => cur === 'all' && active().length > 1 ? lname(L.find(l => l.id === x._lid) || {}) : '';
-const byWho = x => x.by && ME && x.by !== ME.emailAddress ? 'inserito da ' + (x.byName || x.by) : '';
+const byWho = x => x.by && ME && x.by !== ME.email ? 'inserito da ' + (x.byName || x.by) : '';
 
 function render() {
   if (!$('#gate').hidden || !L.length) return;
@@ -462,34 +414,30 @@ function renderAcc() {
 }
 function renderData() {
   $('#dataInfo').textContent = mode === 'local'
-    ? 'Google Drive non è ancora configurato (manca il Client ID in config.js): per ora i dati restano solo in questo browser.'
-    : `Hai fatto l’accesso come ${ME ? ME.emailAddress : '—'}. I dati sono file nella cartella “Budget di famiglia” del Google Drive di ${isAdmin() ? 'tuo' : (L.find(l => l.kind === 'common') || {}).ownerEmail || 'chi gestisce la famiglia'}; una copia resta su questo dispositivo per l’uso offline.`;
+    ? 'L’app non è ancora collegata al custode di famiglia (mancano CLIENT_ID e API_URL in config.js): per ora i dati restano solo in questo browser.'
+    : `Hai fatto l’accesso come ${ME ? ME.email : '—'}. I dati sono nella cartella “Budget di famiglia” del Google Drive di chi gestisce la famiglia; una copia resta su questo dispositivo per l’uso offline.`;
   $('#btnOut').hidden = mode === 'local';
 }
 
 function renderFam() {
   const box = $('#famBody');
-  if (mode === 'local') { box.innerHTML = '<p class="muted">Configura Google Drive per condividere il budget con la famiglia (vedi README).</p>'; return; }
+  if (mode === 'local') { box.innerHTML = '<p class="muted">Collega il custode di famiglia per condividere il budget (vedi README).</p>'; return; }
   if (!isAdmin()) {
-    const c = L.find(l => l.kind === 'common');
-    box.innerHTML = `<h2>Famiglia</h2><p>Il budget di famiglia è gestito da <b>${esc(c ? c.ownerEmail : '—')}</b>. Vedi il tuo budget personale e quello comune; gli altri familiari non vedono il tuo budget personale.</p>
-      <p class="muted">Se ti hanno condiviso nuovi file e non li vedi, aprili qui.</p><button class="ghost" type="button" id="btnPick">Apri i file condivisi con me</button>`;
-    $('#btnPick').onclick = pickShared;
+    box.innerHTML = `<h2>Famiglia</h2><p>Vedi il tuo budget personale e quello comune della famiglia. Gli altri familiari non vedono il tuo budget personale; chi gestisce la famiglia vede tutti i budget.</p>`;
     return;
   }
-  const mine = myLedger();
-  const mem = L.filter(l => l.kind === 'member' && l !== mine);
+  const me_ = L.find(mine);
+  const mem = L.filter(l => l.kind === 'member' && !mine(l));
   box.innerHTML = `
     <h2>Invita un familiare</h2>
-    <p class="muted">Avrà il suo budget personale (lo vedete solo lui e tu) e potrà vedere e modificare il budget comune. Riceverà un’email da Google Drive con il link all’app.</p>
+    <p class="muted">Avrà il suo budget personale (lo vedete solo lui e tu) e potrà vedere e modificare il budget comune. Riceverà un’email dal tuo Gmail con il link all’app: accederà con questo indirizzo Google.</p>
     <form class="inv" id="invForm">
       <div><label for="invName">Nome</label><input id="invName" autocomplete="off" placeholder="Es. Giulia"></div>
       <div><label for="invEmail">Email Google</label><input id="invEmail" type="email" autocomplete="off" placeholder="nome@gmail.com"></div>
       <button class="primary" type="submit">Invita</button>
     </form>
-    <div class="note">Per sicurezza, aggiungi la stessa email anche tra gli <b>utenti di test</b> della tua app su Google Cloud (Google Auth Platform → Pubblico). Solo gli indirizzi in quella lista possono accedere.</div>
     <h2 class="mt">Membri</h2>
-    <div class="mem"><span><b>${esc(mine ? mine.name : 'Tu')}</b> (tu, amministratore)<br><span class="who">${esc(ME ? ME.emailAddress : '')}</span></span><span></span></div>
+    <div class="mem"><span><b>${esc(me_ ? me_.name : ME.name)}</b> (tu, amministratore)<br><span class="who">${esc(ME.email)}</span></span><span></span></div>
     ${mem.map(l => `<div class="mem"><span><b>${esc(l.name)}</b>${l.revoked ? ' <span class="late">accesso revocato</span>' : ''}<br><span class="who">${esc(l.email)}</span></span>
       <span class="acts">${l.revoked ? `<button class="ghost" type="button" data-reinv="${esc(l.id)}">Invita di nuovo</button>` : `<button class="ghost" type="button" data-copy="1">Copia link app</button><button class="danger" type="button" data-revoke="${esc(l.id)}">Revoca accesso</button>`}</span></div>`).join('') || '<p class="muted">Nessun familiare invitato.</p>'}`;
   $('#invForm').onsubmit = e => { e.preventDefault(); invite($('#invName').value, $('#invEmail').value); };
@@ -563,7 +511,7 @@ $('#frm').addEventListener('submit', e => {
   if (!l) return toast('Scegli un budget');
   const n = { ...o, id: id || uid() };
   delete n.del; delete n._lid;
-  if (!id && ME) { n.by = ME.emailAddress; n.byName = (ME.displayName || '').split(' ')[0]; }
+  if (!id && ME) { n.by = ME.email; n.byName = ME.name; }
   if (col === 'acc') {
     n.name = g('name'); n.initial = num(g('initial')) || 0;
     if (!n.name) return toast('Dai un nome al conto');
@@ -623,8 +571,8 @@ async function copy(text, ok) {
   try { await navigator.clipboard.writeText(text); toast(ok); }
   catch (e) { $('#importBox').hidden = false; $('#importTxt').value = text; $('#importTxt').select(); location.hash = '#conti'; toast('Copia il testo selezionato'); }
 }
-$('#btnSync').addEventListener('click', () => Drive.hasToken() ? sync() : signIn());
-$('#btnOut').addEventListener('click', () => { signOut(); toast('Disconnesso da Google'); });
+$('#btnSync').addEventListener('click', () => sync());
+$('#btnOut').addEventListener('click', () => { signOut(); toast('Sei uscito da questo dispositivo'); });
 $('#btnCopy').addEventListener('click', () => copy(JSON.stringify(cur === 'all' ? Object.fromEntries(active().map(l => [lname(l), l.data])) : curL().data), 'Backup copiato negli appunti'));
 $('#btnImport').addEventListener('click', () => { $('#importBox').hidden = !$('#importBox').hidden; $('#importTxt').value = ''; });
 $('#btnDoImport').addEventListener('click', () => {
@@ -686,12 +634,12 @@ function confirmBox(text, ok, fn) {
 
 /* ---------- start ---------- */
 route();
-if (!Drive.configured()) startLocal();
+if (!Api.configured()) startLocal();
 else {
-  const last = ls.get('b12.last', null), c = last && ls.get('b12.cache.' + last.emailAddress.toLowerCase(), null);
-  if (c && c.L && c.L.length) { ME = last; L = c.L; cur = c.cur || 'all'; mode = 'drive'; gate(null); render(); }
+  const c = ls.get('b12.cache', null);
+  if (Api.signedIn() && c && c.L && c.L.length) { ME = c.ME; MEMBERS = c.MEMBERS || []; L = c.L; cur = c.cur || 'all'; mode = 'online'; gate(null); render(); applyPending(); }
+  if (Api.signedIn()) { mode = 'online'; sync().then(applyPending); }
   else gate('signin');
 }
-if (Drive.configured()) sync();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
