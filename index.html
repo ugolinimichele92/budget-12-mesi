@@ -2,6 +2,8 @@
 <html lang="it">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; font-src 'self'; img-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'self'; manifest-src 'self'; upgrade-insecure-requests">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Budget a 12 mesi</title>
 <meta name="description" content="Gestione delle finanze personali con spese ricorrenti e previsione del saldo per i prossimi 12 mesi. Budget di famiglia su invito; i dati restano nel Google Drive di chi la gestisce.">
@@ -11,8 +13,6 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -103,9 +103,12 @@
       <p class="muted" id="dataInfo"></p>
       <div class="row wrapgap">
         <button class="ghost" id="btnSync" type="button">Sincronizza ora</button>
-        <button class="ghost" id="btnCopy" type="button">Copia backup</button>
+        <button class="ghost" id="btnCopy" type="button">Copia backup (non cifrato)</button>
         <button class="ghost" id="btnImport" type="button">Importa backup</button>
+        <button class="ghost" id="btnLock" type="button">Blocca ora</button>
+        <button class="ghost" id="btnPin" type="button">Cambia PIN</button>
         <button class="ghost" id="btnOut" type="button">Esci da questo dispositivo</button>
+        <button class="danger" id="btnOutAll" type="button">Esci da tutti i dispositivi</button>
       </div>
       <div id="importBox" hidden>
         <textarea id="importTxt" rows="6" placeholder="Incolla qui il backup (testo JSON)"></textarea>
@@ -158,8 +161,9 @@
 <datalist id="catList"></datalist>
 
 <script src="config.js"></script>
+<script src="crypto.js"></script>
 <script src="api.js"></script>
 <script src="app.js"></script>
-<script async defer src="https://accounts.google.com/gsi/client" onload="window.Api&&Api.gisLoaded()"></script>
+<script async defer src="https://accounts.google.com/gsi/client"></script>
 </body>
 </html>

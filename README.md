@@ -2,30 +2,29 @@
 
 App per le finanze di famiglia (stile FastBudget) con **spese ed entrate ricorrenti** e **previsione del saldo per i prossimi 12 mesi**.
 Si installa su Android, iPhone e PC, salva tutto **nel Google Drive di chi gestisce la famiglia** e si entra **solo su invito**.
-Si accede con Google **una volta per dispositivo** e si resta collegati (la sessione scade solo dopo 180 giorni senza usare l'app).
+I dati sono **cifrati end-to-end**: nemmeno Google può leggerli. Si accede con Google una volta per dispositivo, poi basta il PIN.
 
 ## Come funziona
 
 ```
  telefono / PC  ──►  "custode" (Google Apps Script, nel TUO account)  ──►  cartella "Budget di famiglia" nel TUO Drive
+ (cifra e decifra)       (controlla chi entra, non può leggere i dati)        (contiene solo dati cifrati)
 ```
 
-- Il **custode** è un piccolo programma che gira gratis nel tuo account Google. È l'unico che legge e scrive i file.
-- Al primo accesso crea nel tuo Drive la cartella **"Budget di famiglia"** con il budget comune e il tuo budget personale.
-- **Invito**: nella scheda *Famiglia* scrivi nome ed email Google. Il custode crea il budget della persona e le manda un'email dal tuo Gmail con il link all'app.
+- **Cifratura end-to-end**: importi, descrizioni, categorie, conti e date vengono cifrati sul dispositivo prima di partire. Né Google, né il custode, né GitHub possono leggerli.
+- **PIN personale**: ognuno sceglie un PIN che apre la propria chiave. Riceve anche un **codice di recupero** da salvare per quando dimentica il PIN.
+- **Il custode** è un piccolo programma che gira gratis nel tuo account Google: decide chi può scaricare quale file cifrato.
+- **Invito**: nella scheda *Famiglia* scrivi nome ed email Google. La persona riceve un'email dal tuo Gmail con il link, accede, sceglie il PIN e ti comunica a voce il suo **codice di sicurezza**. Tu lo confronti e tocchi *Approva*: solo allora la sua app riceve le chiavi.
 - **Chi vede cosa**: ogni familiare vede il proprio budget, quello comune e la vista *Tutto*. Tu vedi tutti i budget e la previsione di tutta la famiglia. Ogni spesa del budget comune riporta chi l'ha inserita.
-- **Chi non è invitato** può aprire il link, ma il custode rifiuta l'accesso e non vede nessun dato.
-- **Revoca**: *Revoca accesso* scollega subito tutti i dispositivi della persona; i suoi dati restano nel tuo Drive.
-- Se due persone salvano nello stesso momento, il custode unisce le modifiche: non se ne perde nessuna.
-- Funziona anche offline: le modifiche si inviano appena torni online, e ogni minuto mentre l'app è aperta arrivano quelle degli altri.
+- **Revoca**: *Revoca accesso* scollega subito tutti i dispositivi della persona e le toglie le chiavi; i suoi dati restano nel tuo Drive.
+- **Si entra con Google una volta per dispositivo**: poi basta il PIN. L'app si blocca da sola dopo qualche minuto di inattività.
+- **Registro attività**: accessi, inviti, approvazioni, revoche e tentativi rifiutati, visibile nell'app e salvato come file nel tuo Drive.
+- Funziona anche offline, con una copia cifrata sul dispositivo.
+
+Tutti i dettagli tecnici e i limiti sono in [SECURITY.md](SECURITY.md).
 
 ### Funzioni
-Previsione a 12 mesi con grafico e avviso se un mese va sotto zero · scenario (spegni una voce e vedi l'effetto) · scadenze vicine con *Registra* / *Salta* · movimenti per mese con ricerca e uscite per categoria · spese pianificate (movimenti con data futura) · ricorrenti settimanali, mensili, bimestrali, trimestrali, semestrali, annuali · più conti · backup copiabile e importabile.
-
-### Privacy
-- I file non sono condivisi con nessuno: restano privati nel tuo Drive. I familiari ricevono dal custode solo i dati a cui hanno diritto.
-- I familiari non danno all'app nessun permesso sul loro Drive: Google le dice solo chi sono (nome ed email).
-- Il codice dell'app è pubblico su GitHub Pages, **i dati no**.
+Previsione a 12 mesi con grafico e avviso se un mese va sotto zero · scenario (spegni una voce e vedi l'effetto) · scadenze vicine con *Registra* / *Salta* · movimenti per mese con ricerca e uscite per categoria · spese pianificate (movimenti con data futura) · ricorrenti settimanali, mensili, bimestrali, trimestrali, semestrali, annuali · più conti · backup.
 
 ## Configurazione (una volta sola, circa 15 minuti)
 
@@ -61,11 +60,17 @@ window.CONFIG = {
 
 ### 5. Primo avvio
 1. Apri il link dell'app e tocca **Accedi con Google** con il tuo account: la cartella "Budget di famiglia" viene creata nel tuo Drive.
-2. Scheda **Famiglia** → invita i familiari. Ognuno riceve l'email, apre il link e accede con Google.
+2. Scegli il PIN e **salva il codice di recupero** (su carta o in un gestore di password). Sei l'amministratore: senza PIN e senza codice i dati non si possono recuperare.
+3. Scheda **Famiglia** → invita i familiari. Quando uno di loro ha fatto l'accesso ricevi un'email: apri l'app, confronta con lui a voce il codice di sicurezza e tocca **Approva**.
+
+### 6. Proteggi gli account (consigliato)
+- Attiva la **verifica in due passaggi** su Google e su GitHub: lì vivono il custode, i file e il codice dell'app.
+- Su GitHub, in *Settings → Email*, attiva **Keep my email addresses private**.
+- In *Settings → Code security* del repository attiva **Private vulnerability reporting** e **Secret scanning**.
 
 ### Installare l'app
 - **Android**: apri il link in Chrome → menu ⋮ → **Installa app**. Chrome crea un'app vera (WebAPK) con icona nel menu delle app.
 - **iPhone**: apri il link in Safari → Condividi → **Aggiungi alla schermata Home**.
 - **PC**: in Chrome o Edge, icona di installazione nella barra degli indirizzi.
 
-Senza `config.js` compilato l'app funziona lo stesso, ma solo su un dispositivo (dati nel browser). Al primo accesso con Google quei dati vengono spostati nel tuo budget personale.
+Senza `config.js` compilato l'app funziona lo stesso, ma solo su un dispositivo e **senza cifratura** (dati nel browser): va bene solo per provarla. Al primo accesso con Google quei dati vengono cifrati e spostati nel tuo budget personale.

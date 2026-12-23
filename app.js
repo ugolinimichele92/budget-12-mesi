@@ -24,56 +24,135 @@ const fix = d => ({ v: 1, acc: (d && d.acc) || [], tx: (d && d.tx) || [], rec: (
 const APP_URL = location.origin + location.pathname;
 
 /* ---------- state ----------
-   L = budgets this person can open: { id, kind: 'local'|'member'|'common', name, email, revoked, data, dirty }
-   cur = id of the budget on screen, or 'all' for everything together. */
-let L = [], cur = 'all', ME = null, MEMBERS = [], mode = 'boot';
+   L: budgets on screen, decrypted in memory only:
+      { id, kind: 'local'|'member'|'common', name, email, revoked, data: {acc,tx,rec}, dk }
+   E: the same budgets as the server keeps them, encrypted (this is what is cached on the device):
+      { id: { id, kind, name, email, revoked, items: {itemId: {id,u,c}|{id,u,del}}, key, readers, wrapped } }
+   P: local changes not yet confirmed by the server, encrypted: { ledgerId: { itemId: item } }
+   cur: id of the budget on screen, or 'all' for everything together. */
+let L = [], E = {}, P = {}, WR = [], cur = 'all', ME = null, ADM = null, VAULT = null, PRIV = null, mode = 'boot';
+const DEC = new Map();   // decrypted records by ledger|id|u
 const ls = {
   get: (k, d) => { try { return JSON.parse(localStorage.getItem(k) || 'null') ?? d; } catch (e) { return d; } },
-  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+  del: k => { try { localStorage.removeItem(k); } catch (e) {} }
 };
 function saveCache() {
-  if (mode === 'local') ls.set('b12.data', L[0].data);
-  else if (ME) ls.set('b12.cache', { ME, MEMBERS, cur, L: L.map(({ id, kind, name, email, revoked, data, dirty }) => ({ id, kind, name, email, revoked, data, dirty })) });
+  if (mode === 'local') { ls.set('b12.data', L[0].data); return; }
+  if (ME) ls.set('b12.enc', { ME, VAULT, cur, E, P, WR });
 }
-const active = () => L.filter(l => !l.revoked);
+const active = () => L.filter(l => !l.revoked && l.dk);
 const isAdmin = () => !!(ME && ME.admin);
 const curL = () => L.find(l => l.id === cur);
-const shown = () => cur === 'all' ? active() : L.filter(l => l.id === cur);
+const shown = () => cur === 'all' ? active() : L.filter(l => l.id === cur && (l.dk || mode === 'local'));
 const mine = l => ME && l.email && l.email === ME.email;
 const lname = l => l.kind === 'common' ? 'Famiglia' : l.kind === 'local' ? 'Personale' : mine(l) ? 'Io' : l.name;
-const items = c => shown().flatMap(l => l.data[c].filter(x => !x.del).map(x => ({ ...x, _lid: l.id })));
+const items = c => shown().flatMap(l => l.data[c].map(x => ({ ...x, _lid: l.id })));
 const sg = x => x.kind === 'in' ? +x.amount : -x.amount;
-const myLedger = () => L.find(l => l.kind === 'local') || L.find(mine) || active()[0];
+const myLedger = () => L.find(l => l.kind === 'local') || L.find(l => mine(l) && l.dk) || active()[0];
+const fpShow = fp => fp ? fp.slice(0, 5) + '-' + fp.slice(5) : '—';
 
 function put(col, o, lid) {
   const l = L.find(x => x.id === (lid || o._lid || cur)) || myLedger();
-  if (!l) return;
+  if (!l || (mode !== 'local' && !l.dk)) return toast('Questo budget non è ancora sbloccato');
   const n = { ...o, u: Date.now() };
   delete n._lid;
-  const a = l.data[col], i = a.findIndex(x => x.id === n.id);
-  i < 0 ? a.push(n) : (a[i] = n);
-  l.dirty = true;
-  saveCache(); render(); schedule();
+  for (const c of COLS) l.data[c] = l.data[c].filter(x => x.id !== n.id);
+  if (!n.del) l.data[col].push(n);
+  render();
+  if (mode === 'local') { saveCache(); return; }
+  encQueue = encQueue.then(async () => {
+    const { id, u, del, ...rest } = n;
+    const it = del ? { id, u, del: 1 } : { id, u, c: await E2E.encItem(l.dk, l.id, id, u, { ...rest, t: col }) };
+    if (E[l.id]) E[l.id].items[id] = it;
+    (P[l.id] ||= {})[id] = it;
+    saveCache(); schedule();
+  }).catch(() => toast('Errore di cifratura: modifica non salvata'));
 }
+let encQueue = Promise.resolve();
 function remove(col, o) {
   const before = { ...o };
   put(col, { id: o.id, del: true }, o._lid);
   toast('Eliminato', 'Annulla', () => put(col, before, before._lid));
 }
 
-function merge(a, b) {
-  const out = { v: 1 };
-  for (const c of COLS) {
-    const m = new Map();
-    for (const x of [...(a[c] || []), ...(b[c] || [])]) {
-      const y = m.get(x.id);
-      if (!y || (x.u || 0) > (y.u || 0)) m.set(x.id, x);
-    }
-    out[c] = [...m.values()];
-  }
-  return out;
+/* ---------- decryption ---------- */
+const blankData = () => ({ acc: [], tx: [], rec: [] });
+async function openKey(e, l) {
+  let w = e.key;
+  if (!w) { const p = WR.find(x => x.ledger === e.id && x.email === ME.email); w = p && p.wrap; }   // own key not yet uploaded
+  if (!w) { l.dk = null; l.kiv = ''; return; }
+  if (l.dk && l.kiv === w.iv) return;
+  try { l.dk = await E2E.unwrap(w, PRIV, VAULT.fp, e.id); l.kiv = w.iv; }
+  catch (err) { l.dk = null; l.kiv = ''; }
 }
-const canon = d => JSON.stringify(COLS.map(c => [...((d && d[c]) || [])].sort((x, y) => x.id < y.id ? -1 : 1)));
+async function decryptLedger(l) {
+  const e = E[l.id], data = blankData();
+  if (!e || !l.dk) { l.data = data; return; }
+  for (const it of Object.values(e.items)) {
+    if (it.del || !it.c) continue;
+    const k = l.id + '|' + it.id + '|' + it.u;
+    let x = DEC.get(k);
+    if (!x) {
+      try { x = await E2E.decItem(l.dk, l.id, it.id, it.u, it.c); } catch (err) { continue; }   // tampered or foreign: ignored
+      DEC.set(k, x);
+    }
+    const { t, ...rest } = x;
+    if (data[t]) data[t].push({ ...rest, id: it.id, u: it.u });
+  }
+  l.data = data;
+}
+async function rebuild() {
+  if (!PRIV) return;
+  const next = [];
+  for (const e of Object.values(E)) {
+    const l = L.find(x => x.id === e.id) || { id: e.id, data: blankData(), dk: null };
+    Object.assign(l, { kind: e.kind, name: e.name, email: e.email, revoked: !!e.revoked });
+    await openKey(e, l);
+    await decryptLedger(l);
+    next.push(l);
+  }
+  const order = l => l.kind === 'member' && mine(l) ? 0 : l.kind === 'common' ? 1 : 2;
+  L = next.sort((a, b) => order(a) - order(b));
+}
+
+/* ---------- keys: the admin's device hands them out ---------- */
+async function adminKeys() {
+  if (!PRIV || !isAdmin() || !ADM) return false;
+  let added = false;
+  const push = async (lid, email, pub, dk) => {
+    const wrap = await E2E.wrap(dk, pub, lid);
+    WR = WR.filter(x => !(x.ledger === lid && x.email === email));
+    WR.push({ ledger: lid, email, wrap });
+    added = true;
+  };
+  for (const e of Object.values(E)) {
+    if (e.revoked && e.kind === 'member') continue;
+    const l = L.find(x => x.id === e.id);
+    if (!l) continue;
+    if (!l.dk) {
+      // a brand-new budget: nobody has a key yet, so the admin creates it
+      if (Object.keys(e.wrapped || {}).length || WR.some(x => x.ledger === e.id)) continue;
+      l.dk = await E2E.newKey();
+      await push(e.id, ME.email, VAULT.pub, l.dk);
+      l.kiv = WR[WR.length - 1].wrap.iv;
+      continue;
+    }
+    for (const email of e.readers || []) {
+      let pub, fp;
+      if (email === ME.email) { pub = VAULT.pub; fp = VAULT.fp; }
+      else {
+        const m = (ADM.members || []).find(x => x.email === email);
+        if (!m || m.revoked || !m.approved || m.fp !== m.approved || !m.pub) continue;   // only approved keys
+        pub = m.pub; fp = m.fp;
+      }
+      const has = (e.wrapped || {})[email] || (WR.find(x => x.ledger === e.id && x.email === email) || {}).wrap?.fp;
+      if (has !== fp) await push(e.id, email, pub, l.dk);
+    }
+  }
+  if (added) saveCache();
+  return added;
+}
 
 /* ---------- sync with the family custodian (Apps Script) ---------- */
 let syncing = false, again = false, timer = 0;
@@ -85,48 +164,69 @@ function setSync(t, btn) {
 function schedule() { clearTimeout(timer); timer = setTimeout(sync, 1200); }
 
 async function sync() {
-  if (mode === 'local') { setSync('Solo su questo dispositivo'); return; }
+  if (mode === 'local' || mode === 'boot') return;
   if (!Api.signedIn()) { gate('signin'); return; }
   if (syncing) { again = true; return; }
-  syncing = true; setSync('Sincronizzo…');
-  const sent = L.filter(l => l.dirty).map(l => ({ id: l.id, data: l.data, snap: canon(l.data) }));
+  syncing = true; if (PRIV) setSync('Sincronizzo…');
+  await encQueue;
+  const changes = Object.entries(P).filter(([, m]) => Object.keys(m).length).map(([id, m]) => ({ id, items: Object.values(m) }));
+  const wraps = WR.slice();
   try {
-    const r = await Api.sync(sent.map(({ id, data }) => ({ id, data })));
-    ME = r.me; MEMBERS = r.members || [];
-    L = r.ledgers.map(s => {
-      const old = L.find(l => l.id === s.id);
-      const data = old ? merge(old.data, s.data) : s.data;
-      const out = sent.find(x => x.id === s.id);
-      // still dirty only if edited again while this request was travelling
-      const dirty = old ? (old.dirty && (!out || out.snap !== canon(old.data))) : false;
-      return { id: s.id, kind: s.kind, name: s.name, email: s.email, revoked: !!s.revoked, data, dirty };
-    });
-    if (!L.some(l => l.id === cur)) cur = 'all';
-    mode = 'online';
-    saveCache(); gate(null); render();
-    const t = new Date();
-    setSync('Salvato alle ' + pad(t.getHours()) + ':' + pad(t.getMinutes()));
-    if (L.some(l => l.dirty)) schedule();
+    const r = await Api.sync(changes, wraps);
+    ME = r.me; VAULT = r.vault || VAULT;
+    ADM = r.me.admin ? { members: r.members || [], ownerPub: r.ownerPub } : null;
+    for (const ch of changes) for (const it of ch.items) {   // confirmed unless edited again meanwhile
+      const p = P[ch.id]; if (p && p[it.id] && p[it.id].u === it.u) delete p[it.id];
+    }
+    WR = WR.filter(w => !wraps.includes(w));
+    const nextE = {};
+    for (const s of r.ledgers) {
+      const itemsMap = {};
+      for (const it of s.data.items || []) itemsMap[it.id] = it;
+      for (const it of Object.values(P[s.id] || {})) if (!itemsMap[it.id] || itemsMap[it.id].u < it.u) itemsMap[it.id] = it;
+      nextE[s.id] = { id: s.id, kind: s.kind, name: s.name, email: s.email, revoked: !!s.revoked, items: itemsMap, key: s.key, readers: s.readers, wrapped: s.wrapped };
+    }
+    E = nextE;
+    for (const k of Object.keys(P)) if (!E[k]) delete P[k];
+    saveCache();
+    if (PRIV) {
+      await rebuild();
+      const more = await adminKeys();
+      if (more) await rebuild();
+      afterUnlockGate();
+      const t = new Date();
+      setSync('Salvato alle ' + pad(t.getHours()) + ':' + pad(t.getMinutes()));
+      if (more || WR.length || Object.values(P).some(m => Object.keys(m).length)) schedule();
+    } else if (!VAULT) gate('setup');
   } catch (e) {
-    if (e.code === 'session') { L = []; ME = null; try { localStorage.removeItem('b12.cache'); } catch (x) {} gate('signin'); }
+    if (e.code === 'session') wipeDevice('signin');
     else if (e.code === 'offline') setSync('Offline: salvato sul dispositivo', 'Riprova');
     else setSync('Errore di salvataggio', 'Riprova');
   }
   syncing = false;
   if (again) { again = false; sync(); }
 }
+function afterUnlockGate() {
+  if (!PRIV) return;
+  if (!active().length) gate('waiting');
+  else { if (!$('#gate').hidden) gate(null); render(); }
+}
 
 Api.onState((s, x) => {
   if (s === 'noconfig') { if (!Api.configured()) startLocal(); return; }
   if (s === 'ready' && !$('#gate').hidden) renderGateButton();
-  if (s === 'login') { migrateLocal(); sync().then(applyPending); }
+  if (s === 'login') {
+    ME = x.me; VAULT = x.vault; mode = 'online'; E = {}; P = {}; WR = [];
+    saveCache();
+    gate(VAULT ? 'pin' : 'setup');
+    sync();
+  }
   if (s === 'loginerror') {
     if (x && x.code === 'not_invited') gate('denied');
-    else toast(x && x.code === 'offline' ? 'Sei offline: riprova quando hai connessione' : 'Accesso non riuscito, riprova');
+    else toast(x && x.code === 'offline' ? 'Sei offline: riprova quando hai connessione' : x && x.code === 'busy' ? 'Troppi tentativi: riprova tra 15 minuti' : 'Accesso non riuscito, riprova');
   }
 });
 $('#btnAuth').addEventListener('click', () => sync());
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && mode === 'online') sync(); });
 addEventListener('online', () => { if (mode === 'online') sync(); });
 const poll = setInterval(() => { if (document.visibilityState === 'visible' && mode === 'online') sync(); }, 60000);
 
@@ -136,45 +236,177 @@ function startLocal() {
   cur = 'local';
   gate(null); setSync('Solo su questo dispositivo'); render();
 }
-// Data typed in "only this device" mode moves into your own budget at first login.
+// Data typed in "only this device" mode moves, encrypted, into your own budget.
 function migrateLocal() {
-  const old = ls.get('b12.data', null);
-  if (!old || !COLS.some(c => (old[c] || []).length)) return;
-  ls.set('b12.pending', old);
-  try { localStorage.removeItem('b12.data'); } catch (e) {}
-}
-function applyPending() {
-  const p = ls.get('b12.pending', null), l = L.find(mine);
-  if (!p || !l) return;
-  for (const c of COLS) for (const x of p[c] || []) x.u = Date.now();
-  l.data = merge(l.data, fix(p)); l.dirty = true;
-  try { localStorage.removeItem('b12.pending'); } catch (e) {}
-  saveCache(); schedule();
+  const old = ls.get('b12.data', null), l = L.find(x => mine(x) && x.dk);
+  if (!old || !l || !COLS.some(c => (old[c] || []).length)) return;
+  for (const c of COLS) for (const x of old[c] || []) if (x && x.id && !x.del) put(c, x, l.id);
+  ls.del('b12.data');
+  toast('I dati di questo dispositivo sono stati spostati, cifrati, nel tuo budget');
 }
 
-/* ---------- access gate ---------- */
+/* ---------- lock & unlock ---------- */
+const LOCK_AFTER = 3 * 60e3;          // in background for 3 minutes
+const IDLE_AFTER = 10 * 60e3;         // or untouched for 10 minutes
+let hiddenAt = 0, lastTouch = Date.now();
+function lock() {
+  if (!PRIV) return;
+  PRIV = null; DEC.clear();
+  for (const l of L) { l.dk = null; l.data = blankData(); }
+  L = []; F = null;
+  if ($('#dlg').open) $('#dlg').close();
+  wipeDom();
+  gate('pin');
+}
+// Nothing decrypted may stay in the page once it is locked.
+function wipeDom() {
+  for (const id of ['finding', 'kpis', 'chart', 'months', 'due', 'scenario', 'mSum', 'txList', 'cats', 'rSum', 'recList', 'accList', 'famBody', 'ledgers', 'fields', 'catList', 'dataInfo']) { const el = document.getElementById(id); if (el) el.innerHTML = ''; }
+  for (const id of ['importTxt', 'q']) { const el = document.getElementById(id); if (el) el.value = ''; }
+  $('#toast').hidden = true;
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+  if (PRIV && hiddenAt && Date.now() - hiddenAt > LOCK_AFTER) lock();
+  if (mode === 'online') sync();
+});
+for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => { lastTouch = Date.now(); }, true);
+const idleCheck = setInterval(() => { if (PRIV && Date.now() - lastTouch > IDLE_AFTER) lock(); }, 30e3);
+
+async function unlocked(priv) {
+  PRIV = priv;
+  ls.del('b12.fails');
+  await rebuild();
+  if (await adminKeys()) await rebuild();
+  afterUnlockGate();
+  migrateLocal();
+  sync();
+}
+function weakPin(p) {
+  if (p.length < 6) return 'Il PIN deve avere almeno 6 caratteri';
+  if (/^(.)\1+$/.test(p)) return 'Il PIN non può essere una sola cifra ripetuta';
+  if ('01234567890123456789'.includes(p) || '98765432109876543210'.includes(p)) return 'Il PIN non può essere una sequenza';
+  return '';
+}
+async function failedPin() {
+  const n = (ls.get('b12.fails', 0) || 0) + 1;
+  ls.set('b12.fails', n);
+  if (n >= 10) { await wipeDevice('signin'); toast('Troppi PIN errati: questo dispositivo è stato scollegato'); return; }
+  toast(`PIN errato (${n} di 10 tentativi)`);
+}
+async function wipeDevice(next) {
+  try { await Api.logout(); } catch (e) {}
+  Api.forget();
+  ls.del('b12.enc'); ls.del('b12.fails');
+  PRIV = null; VAULT = null; ME = null; ADM = null; L = []; E = {}; P = {}; WR = []; DEC.clear(); wipeDom();
+  mode = 'online';
+  gate(next || 'signin');
+}
+
+/* ---------- access screens ---------- */
+let pendingVault = null;
 function gate(kind) {
   const on = !!kind;
   $('#gate').hidden = !on;
   $('#tabs').hidden = on; $('#ledgers').hidden = on;
-  if (on) { for (const v of VIEWS) $('#v-' + v).hidden = true; $('#empty').hidden = true; setSync(''); }
+  if (on) { for (const v of VIEWS) $('#v-' + v).hidden = true; $('#empty').hidden = true; }
   if (!on) return;
-  const T = {
-    signin: ['Il budget di famiglia', 'Accedi con il tuo account Google: basta farlo una volta su questo dispositivo. Vedrai il tuo budget personale e quello comune della famiglia. I dati restano nel Google Drive di chi gestisce la famiglia.'],
-    denied: ['Non sei ancora stato invitato', 'Questo account Google non è nella lista della famiglia. Chiedi a chi gestisce il budget di invitarti con questa email, poi accedi di nuovo.']
-  }[kind];
-  $('#gateTitle').textContent = T[0];
-  $('#gateText').textContent = T[1];
-  $('#gateActs').innerHTML = '<div id="gbtn"></div>';
-  renderGateButton();
+  const box = $('#gateActs'), T = (t, p) => { $('#gateTitle').textContent = t; $('#gateText').textContent = p; };
+  setSync(PRIV ? '' : kind === 'pin' ? 'Bloccato' : '');
+  if (kind === 'signin' || kind === 'denied') {
+    T(kind === 'signin' ? 'Il budget di famiglia' : 'Non sei ancora stato invitato',
+      kind === 'signin' ? 'Accedi con il tuo account Google: basta farlo una volta su questo dispositivo. I dati sono cifrati sul telefono e restano nel Google Drive di chi gestisce la famiglia.'
+                        : 'Questo account Google non è nella lista della famiglia. Chiedi a chi gestisce il budget di invitarti con questa email, poi accedi di nuovo.');
+    box.innerHTML = '<div id="gbtn"></div>';
+    renderGateButton();
+  } else if (kind === 'setup') {
+    T('Scegli il tuo PIN', `Il PIN cifra i tuoi dati su questo telefono: nemmeno Google o chi gestisce l’app può leggerli. Ti servirà ogni volta che apri l’app. Accesso come ${ME ? ME.email : ''}.`);
+    box.innerHTML = `<form class="pinf" id="gForm"><label for="pin1">Nuovo PIN (almeno 6 caratteri)</label><input id="pin1" type="password" inputmode="numeric" autocomplete="new-password" required>
+      <label for="pin2">Ripeti il PIN</label><input id="pin2" type="password" inputmode="numeric" autocomplete="new-password" required>
+      <button class="primary" type="submit">Continua</button></form>`;
+    $('#gForm').onsubmit = async e => {
+      e.preventDefault();
+      const a = $('#pin1').value, b = $('#pin2').value, w = weakPin(a);
+      if (w) return toast(w);
+      if (a !== b) return toast('I due PIN non coincidono');
+      busy(true); pendingVault = await E2E.createVault(a); busy(false);
+      gate('recovery');
+    };
+  } else if (kind === 'recovery') {
+    T('Salva il codice di recupero', 'Se dimentichi il PIN, questo codice è l’unico modo per riaprire i tuoi dati. Scrivilo su carta o salvalo in un gestore di password. Non condividerlo con nessuno.');
+    box.innerHTML = `<div class="code">${esc(pendingVault.code)}</div>
+      <div class="row wrapgap"><button class="ghost" type="button" id="cpCode">Copia codice</button></div>
+      <form class="pinf" id="gForm"><label for="chk">Per conferma, scrivi l’ultimo gruppo di 5 caratteri</label><input id="chk" autocomplete="off" autocapitalize="characters" required>
+      <button class="primary" type="submit">Ho salvato il codice</button></form>`;
+    $('#cpCode').onclick = () => copy(pendingVault.code, 'Codice copiato: salvalo in un posto sicuro');
+    $('#gForm').onsubmit = async e => {
+      e.preventDefault();
+      if (E2E.normCode($('#chk').value) !== pendingVault.code.slice(-5)) return toast('Il codice non coincide: controlla di averlo salvato bene');
+      try {
+        busy(true);
+        await Api.setVault(pendingVault.vault, !!VAULT);
+        VAULT = pendingVault.vault; const priv = pendingVault.priv; pendingVault = null;
+        saveCache(); busy(false);
+        await unlocked(priv);
+      } catch (err) { busy(false); toast(err.code === 'exists' ? 'Su questo account c’è già una chiave: usa il tuo PIN' : 'Salvataggio non riuscito, riprova'); }
+    };
+  } else if (kind === 'pin') {
+    T('Inserisci il PIN', `Accesso come ${ME ? ME.email : ''}. L’app si blocca da sola quando non la usi per qualche minuto.`);
+    box.innerHTML = `<form class="pinf" id="gForm"><label for="pin">PIN</label><input id="pin" type="password" inputmode="numeric" autocomplete="current-password" required>
+      <button class="primary" type="submit">Sblocca</button></form>
+      <div class="row wrapgap"><button class="ghost" type="button" id="gForgot">Ho dimenticato il PIN</button><button type="button" id="gOut">Esci da questo dispositivo</button></div>`;
+    setTimeout(() => $('#pin') && $('#pin').focus(), 50);
+    $('#gForm').onsubmit = async e => {
+      e.preventDefault();
+      if (!VAULT) return toast('Connettiti a internet per il primo sblocco');
+      busy(true);
+      let priv = null;
+      try { priv = await E2E.openVault(VAULT, $('#pin').value); } catch (err) {}
+      busy(false);
+      if (!priv) { $('#pin').value = ''; return failedPin(); }
+      await unlocked(priv);
+    };
+    $('#gForgot').onclick = () => gate('forgot');
+    $('#gOut').onclick = () => wipeDevice('signin');
+  } else if (kind === 'forgot') {
+    T('Recupera con il codice', 'Inserisci il codice di recupero che hai salvato quando hai scelto il PIN, poi scegli un nuovo PIN.');
+    box.innerHTML = `<form class="pinf" id="gForm"><label for="rc">Codice di recupero</label><input id="rc" autocomplete="off" autocapitalize="characters" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" required>
+      <label for="pin1">Nuovo PIN</label><input id="pin1" type="password" inputmode="numeric" autocomplete="new-password" required>
+      <button class="primary" type="submit">Recupera</button></form>
+      <div class="row wrapgap"><button class="ghost" type="button" id="gBack">Indietro</button><button class="danger" type="button" id="gLost">Non ho nemmeno il codice</button></div>`;
+    $('#gForm').onsubmit = async e => {
+      e.preventDefault();
+      const w = weakPin($('#pin1').value); if (w) return toast(w);
+      busy(true);
+      try {
+        const r = await E2E.resetPin(VAULT, $('#rc').value, $('#pin1').value);
+        await Api.setVault(r.vault, true);
+        VAULT = r.vault; saveCache(); busy(false);
+        toast('Nuovo PIN impostato');
+        await unlocked(r.priv);
+      } catch (err) { busy(false); toast(err && err.code ? 'Salvataggio non riuscito, riprova' : 'Codice di recupero errato'); }
+    };
+    $('#gBack').onclick = () => gate('pin');
+    $('#gLost').onclick = () => gate('reset');
+  } else if (kind === 'reset') {
+    const adm = isAdmin();
+    T('Crea una nuova chiave', adm
+      ? 'Attenzione: sei l’amministratore. Senza PIN né codice di recupero i dati cifrati con la tua chiave (il tuo budget, quello comune e quelli dei familiari) non si possono più leggere. Procedi solo se li hai persi davvero.'
+      : 'Creerai una nuova chiave. Chi gestisce la famiglia dovrà approvarla: poi ritroverai i tuoi dati, perché anche lui ne ha una copia cifrata.');
+    box.innerHTML = `<div class="row wrapgap"><button class="danger" type="button" id="gNew">Crea una nuova chiave</button><button class="ghost" type="button" id="gBack">Indietro</button></div>`;
+    $('#gNew').onclick = () => { VAULT_REPLACE = true; gate('setup'); };
+    $('#gBack').onclick = () => gate('pin');
+  } else if (kind === 'waiting') {
+    T('In attesa di approvazione', `Chi gestisce il budget di famiglia deve approvare il tuo accesso. Comunicagli a voce o al telefono il tuo codice di sicurezza: deve vedere lo stesso codice nella sua app.`);
+    box.innerHTML = `<div class="code">${esc(fpShow(VAULT && VAULT.fp))}</div><p class="muted small">Questa pagina si aggiorna da sola ogni minuto.</p>
+      <div class="row wrapgap"><button class="ghost" type="button" id="gRe">Controlla ora</button><button type="button" id="gOut">Esci da questo dispositivo</button></div>`;
+    $('#gRe').onclick = () => sync();
+    $('#gOut').onclick = () => wipeDevice('signin');
+  }
 }
+let VAULT_REPLACE = false;
+function busy(on) { document.body.classList.toggle('busy', on); for (const b of document.querySelectorAll('#gate button')) b.disabled = on; }
 function renderGateButton() { const el = $('#gbtn'); if (el) Api.renderButton(el); }
-async function signOut() {
-  await Api.logout();
-  ME = null; L = []; mode = 'online';
-  try { localStorage.removeItem('b12.cache'); } catch (e) {}
-  gate('signin');
-}
+async function signOut() { await wipeDevice('signin'); }
 
 /* ---------- family (admin) ---------- */
 async function invite(name, email) {
@@ -189,13 +421,17 @@ async function invite(name, email) {
   } catch (e) { toast(e.code === 'offline' ? 'Sei offline' : 'Invito non riuscito'); setSync('Errore', 'Riprova'); }
 }
 async function revoke(id) {
-  const l = L.find(x => x.id === id);
+  const l = L.find(x => x.id === id) || Object.values(E).find(x => x.id === id);
   if (!l) return;
   try {
     await Api.revoke(l.email);
-    toast(`${l.name} non ha più accesso. I suoi dati restano nel tuo Drive.`);
+    toast(`${l.name} non ha più accesso e tutti i suoi dispositivi sono scollegati.`);
     sync();
   } catch (e) { toast('Revoca non riuscita'); }
+}
+async function approve(email, fp) {
+  try { await Api.approve(email, fp); toast('Approvato: invio le chiavi…'); sync(); }
+  catch (e) { toast('Approvazione non riuscita: il codice è cambiato, aggiorna e ricontrolla'); sync(); }
 }
 
 /* ---------- recurring occurrences & forecast ---------- */
@@ -413,34 +649,49 @@ function renderAcc() {
   $('#accList').innerHTML = accs.length ? accs.map(a => `<button class="item" data-edit="acc" data-lid="${esc(a._lid)}" data-id="${esc(a.id)}"><span class="t">${esc(a.name)}</span><span class="amt">${money(balanceNow(a.id))}</span><span class="s">${esc(['Saldo iniziale ' + money(+a.initial || 0), tagL(a)].filter(Boolean).join(' · '))}</span></button>`).join('') + `<div class="item" style="cursor:default"><span class="t">Totale</span><span class="amt">${money(balanceNow())}</span></div>` : '<p class="muted">Nessun conto. Creane uno con il saldo di oggi.</p>';
 }
 function renderData() {
-  $('#dataInfo').textContent = mode === 'local'
-    ? 'L’app non è ancora collegata al custode di famiglia (mancano CLIENT_ID e API_URL in config.js): per ora i dati restano solo in questo browser.'
-    : `Hai fatto l’accesso come ${ME ? ME.email : '—'}. I dati sono nella cartella “Budget di famiglia” del Google Drive di chi gestisce la famiglia; una copia resta su questo dispositivo per l’uso offline.`;
-  $('#btnOut').hidden = mode === 'local';
+  const local = mode === 'local';
+  $('#dataInfo').textContent = local
+    ? 'L’app non è ancora collegata al custode di famiglia (mancano CLIENT_ID e API_URL in config.js): per ora i dati restano solo in questo browser, non cifrati.'
+    : `Accesso come ${ME ? ME.email : '—'}. I dati sono cifrati su questo dispositivo con la tua chiave (codice di sicurezza ${fpShow(VAULT && VAULT.fp)}) e salvati nella cartella “Budget di famiglia” del Google Drive di chi gestisce la famiglia. Né Google né il custode possono leggerli.`;
+  for (const id of ['btnOut', 'btnLock', 'btnPin', 'btnOutAll']) { const el = $('#' + id); if (el) el.hidden = local; }
 }
 
 function renderFam() {
   const box = $('#famBody');
   if (mode === 'local') { box.innerHTML = '<p class="muted">Collega il custode di famiglia per condividere il budget (vedi README).</p>'; return; }
+  const myCode = `<div class="note">Il tuo codice di sicurezza: <b>${esc(fpShow(VAULT && VAULT.fp))}</b>. Se qualcuno ti chiede di confrontarlo, deve vedere lo stesso codice.</div>`;
   if (!isAdmin()) {
-    box.innerHTML = `<h2>Famiglia</h2><p>Vedi il tuo budget personale e quello comune della famiglia. Gli altri familiari non vedono il tuo budget personale; chi gestisce la famiglia vede tutti i budget.</p>`;
+    box.innerHTML = `<h2>Famiglia</h2><p>Vedi il tuo budget personale e quello comune della famiglia. Gli altri familiari non vedono il tuo budget personale; chi gestisce la famiglia vede tutti i budget.</p>${myCode}`;
     return;
   }
-  const me_ = L.find(mine);
-  const mem = L.filter(l => l.kind === 'member' && !mine(l));
+  const mem = (ADM && ADM.members) || [];
+  const state = m => m.revoked ? ['revocato', 'late'] : !m.fp ? ['invitato, non ha ancora fatto l’accesso', 'who'] : m.fp !== m.approved ? ['da approvare', 'late'] : ['attivo', 'ok'];
   box.innerHTML = `
     <h2>Invita un familiare</h2>
-    <p class="muted">Avrà il suo budget personale (lo vedete solo lui e tu) e potrà vedere e modificare il budget comune. Riceverà un’email dal tuo Gmail con il link all’app: accederà con questo indirizzo Google.</p>
+    <p class="muted">Avrà il suo budget personale (lo vedete solo lui e tu) e potrà vedere e modificare il budget comune. Riceverà un’email dal tuo Gmail con il link all’app; dopo il primo accesso dovrai approvarlo confrontando un codice.</p>
     <form class="inv" id="invForm">
-      <div><label for="invName">Nome</label><input id="invName" autocomplete="off" placeholder="Es. Giulia"></div>
-      <div><label for="invEmail">Email Google</label><input id="invEmail" type="email" autocomplete="off" placeholder="nome@gmail.com"></div>
+      <div><label for="invName">Nome</label><input id="invName" autocomplete="off" maxlength="40" placeholder="Es. Giulia"></div>
+      <div><label for="invEmail">Email Google</label><input id="invEmail" type="email" autocomplete="off" maxlength="120" placeholder="nome@gmail.com"></div>
       <button class="primary" type="submit">Invita</button>
     </form>
     <h2 class="mt">Membri</h2>
-    <div class="mem"><span><b>${esc(me_ ? me_.name : ME.name)}</b> (tu, amministratore)<br><span class="who">${esc(ME.email)}</span></span><span></span></div>
-    ${mem.map(l => `<div class="mem"><span><b>${esc(l.name)}</b>${l.revoked ? ' <span class="late">accesso revocato</span>' : ''}<br><span class="who">${esc(l.email)}</span></span>
-      <span class="acts">${l.revoked ? `<button class="ghost" type="button" data-reinv="${esc(l.id)}">Invita di nuovo</button>` : `<button class="ghost" type="button" data-copy="1">Copia link app</button><button class="danger" type="button" data-revoke="${esc(l.id)}">Revoca accesso</button>`}</span></div>`).join('') || '<p class="muted">Nessun familiare invitato.</p>'}`;
+    <div class="mem"><span><b>${esc(ME.name)}</b> (tu, amministratore)<br><span class="who">${esc(ME.email)}</span></span><span class="tag">${esc(fpShow(VAULT && VAULT.fp))}</span></div>
+    ${mem.map(m => { const [st, cls] = state(m); const l = Object.values(E).find(x => x.kind === 'member' && x.email === m.email);
+      return `<div class="mem"><span><b>${esc(m.name)}</b> <span class="${cls}">${esc(st)}</span><br><span class="who">${esc(m.email)}</span>${m.fp && m.fp !== m.approved && !m.revoked ? `<br><span class="who">Codice da confrontare: <b>${esc(fpShow(m.fp))}</b></span>` : ''}</span>
+      <span class="acts">${m.revoked ? `<button class="ghost" type="button" data-reinv="${esc(m.email)}">Invita di nuovo</button>`
+        : `${m.fp && m.fp !== m.approved ? `<button class="primary" type="button" data-approve="${esc(m.email)}">Approva</button>` : ''}<button class="ghost" type="button" data-copy="1">Copia link app</button>${l ? `<button class="danger" type="button" data-revoke="${esc(l.id)}">Revoca accesso</button>` : ''}`}</span></div>`; }).join('') || '<p class="muted">Nessun familiare invitato.</p>'}
+    ${myCode}
+    <h2 class="mt">Registro attività</h2>
+    <p class="muted small">Accessi, inviti, approvazioni, revoche e tentativi rifiutati. È salvato anche come file nella cartella del tuo Drive.</p>
+    <button class="ghost" type="button" id="btnLog">Mostra registro</button>
+    <div id="logList"></div>`;
   $('#invForm').onsubmit = e => { e.preventDefault(); invite($('#invName').value, $('#invEmail').value); };
+  $('#btnLog').onclick = async () => {
+    try {
+      const r = await Api.log();
+      $('#logList').innerHTML = r.log.length ? r.log.map(x => `<div class="ev"><span class="tag">${esc(new Date(x.t).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' }))}<br>${esc(new Date(x.t).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }))}</span><span><b>${esc(x.a)}</b> <span class="tag">${esc(x.e)}</span><br><span class="tag">${esc(x.d)}</span></span><span></span></div>`).join('') : '<p class="muted small">Registro vuoto.</p>';
+    } catch (e) { toast('Registro non disponibile'); }
+  };
 }
 
 /* ---------- forms ---------- */
@@ -499,7 +750,7 @@ function openForm(type, lid, id, preset) {
   if ($('#f-lg')) $('#f-lg').onchange = fillAcc;
   $('#btnDel').hidden = !id;
   $('#dlg').showModal();
-  setTimeout(() => (($('#f-amount') || $('#f-name'))).focus(), 30);
+  const first = $('#f-amount') || $('#f-name'); if (first) first.focus();
 }
 const num = s => { s = String(s || '').trim().replace(/\s|€/g, ''); if (s.includes(',') || /^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); return Number(s); };
 $('#frm').addEventListener('submit', e => {
@@ -540,14 +791,15 @@ $('#btnDel').addEventListener('click', () => { const { col, o } = editing; $('#d
 /* ---------- clicks ---------- */
 const findIn = (lid, col, id) => { const l = L.find(x => x.id === lid); const o = l && l.data[col].find(x => x.id === id); return o ? { ...o, _lid: lid } : null; };
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-add],[data-edit],[data-reg],[data-skip],[data-lg],[data-revoke],[data-reinv],[data-copy]');
+  const t = e.target.closest('[data-add],[data-edit],[data-reg],[data-skip],[data-lg],[data-revoke],[data-reinv],[data-copy],[data-approve]');
   if (!t) return;
   const d = t.dataset;
   if (d.lg) { cur = d.lg; saveCache(); render(); }
   else if (d.add) openForm(d.add);
   else if (d.edit) openForm(d.edit, d.lid, d.id);
-  else if (d.revoke) { const l = L.find(x => x.id === d.revoke); confirmBox(`Revocare l’accesso a ${l.name}? Non potrà più aprire il suo budget né quello comune. I dati restano nel tuo Drive.`, 'Revoca', () => revoke(d.revoke)); }
-  else if (d.reinv) { const l = L.find(x => x.id === d.reinv); invite(l.name, l.email); }
+  else if (d.revoke) { const l = L.find(x => x.id === d.revoke) || E[d.revoke]; confirmBox(`Revocare l’accesso a ${l.name}? Tutti i suoi dispositivi vengono scollegati e non riceverà più le chiavi. I dati restano nel tuo Drive.`, 'Revoca', () => revoke(d.revoke)); }
+  else if (d.reinv) { const m = ADM.members.find(x => x.email === d.reinv); invite(m.name, m.email); }
+  else if (d.approve) { const m = ADM.members.find(x => x.email === d.approve); confirmBox(`Approva ${m.name} solo se sul suo telefono vede esattamente questo codice: ${fpShow(m.fp)}. Confrontatelo a voce o al telefono, non per messaggio.`, 'Approva', () => approve(m.email, m.fp)); }
   else if (d.copy) copy(APP_URL, 'Link dell’app copiato');
   else {
     const [lid, rid, day] = (d.reg || d.skip).split('|');
@@ -573,18 +825,44 @@ async function copy(text, ok) {
 }
 $('#btnSync').addEventListener('click', () => sync());
 $('#btnOut').addEventListener('click', () => { signOut(); toast('Sei uscito da questo dispositivo'); });
-$('#btnCopy').addEventListener('click', () => copy(JSON.stringify(cur === 'all' ? Object.fromEntries(active().map(l => [lname(l), l.data])) : curL().data), 'Backup copiato negli appunti'));
+$('#btnCopy').addEventListener('click', () => confirmBox('Il backup è un testo NON cifrato con tutti i dati del budget mostrato. Incollalo solo in un posto sicuro (per esempio un gestore di password) e cancellalo dagli appunti dopo l’uso.', 'Copia', () => copy(JSON.stringify(cur === 'all' ? myLedger().data : curL().data), 'Backup copiato negli appunti')));
 $('#btnImport').addEventListener('click', () => { $('#importBox').hidden = !$('#importBox').hidden; $('#importTxt').value = ''; });
 $('#btnDoImport').addEventListener('click', () => {
   const l = cur === 'all' ? myLedger() : curL();
+  if (!l) return;
   try {
     const x = JSON.parse($('#importTxt').value);
     if (!x || !COLS.some(c => Array.isArray(x[c]))) throw 0;
-    const now = Date.now();
-    for (const c of COLS) for (const it of x[c] || []) if (it && it.id) it.u = Math.max(it.u || 0, now);
-    l.data = merge(l.data, x); l.dirty = true; saveCache(); render(); schedule();
-    $('#importBox').hidden = true; toast('Backup importato in: ' + lname(l));
+    let n = 0;
+    for (const c of COLS) for (const it of x[c] || []) if (it && typeof it.id === 'string' && !it.del) { put(c, it, l.id); n++; }
+    $('#importBox').hidden = true; $('#importTxt').value = '';
+    toast(`${n} voci importate in: ${lname(l)}`);
   } catch (e) { toast('Il testo incollato non è un backup valido'); }
+});
+$('#btnLock').addEventListener('click', () => lock());
+$('#btnOutAll').addEventListener('click', () => confirmBox('Scollegare tutti i tuoi dispositivi, compreso questo? Su ognuno dovrai rifare l’accesso con Google e inserire il PIN.', 'Esci ovunque', async () => {
+  try { await Api.logoutAll(); } catch (e) {}
+  await wipeDevice('signin'); toast('Tutti i tuoi dispositivi sono stati scollegati');
+}));
+$('#btnPin').addEventListener('click', () => {
+  editing = null;
+  $('#dlgTitle').textContent = 'Cambia PIN';
+  $('#fields').innerHTML = '<label for="op">PIN attuale</label><input id="op" type="password" inputmode="numeric" autocomplete="current-password"><label for="np">Nuovo PIN</label><input id="np" type="password" inputmode="numeric" autocomplete="new-password"><label for="np2">Ripeti il nuovo PIN</label><input id="np2" type="password" inputmode="numeric" autocomplete="new-password">';
+  $('#btnDel').hidden = true;
+  const f = $('#frm');
+  const handler = async e => {
+    e.preventDefault(); e.stopImmediatePropagation();
+    const w = weakPin($('#np').value); if (w) return toast(w);
+    if ($('#np').value !== $('#np2').value) return toast('I due PIN non coincidono');
+    try {
+      const nv = await E2E.changePin(VAULT, $('#op').value, $('#np').value);
+      await Api.setVault(nv, true); VAULT = nv; saveCache();
+      $('#dlg').close(); toast('PIN cambiato');
+    } catch (err) { toast(err && err.code ? 'Salvataggio non riuscito' : 'PIN attuale errato'); }
+  };
+  f.addEventListener('submit', handler, { capture: true });
+  $('#dlg').addEventListener('close', () => f.removeEventListener('submit', handler, { capture: true }), { once: true });
+  $('#dlg').showModal();
 });
 
 $('#btnSample').addEventListener('click', () => {
@@ -633,12 +911,13 @@ function confirmBox(text, ok, fn) {
 }
 
 /* ---------- start ---------- */
+if (top !== self) { document.body.innerHTML = ''; throw new Error('framed'); }   // no clickjacking
 route();
 if (!Api.configured()) startLocal();
 else {
-  const c = ls.get('b12.cache', null);
-  if (Api.signedIn() && c && c.L && c.L.length) { ME = c.ME; MEMBERS = c.MEMBERS || []; L = c.L; cur = c.cur || 'all'; mode = 'online'; gate(null); render(); applyPending(); }
-  if (Api.signedIn()) { mode = 'online'; sync().then(applyPending); }
+  const c = ls.get('b12.enc', null);
+  if (Api.signedIn() && c && c.ME) { ME = c.ME; VAULT = c.VAULT; E = c.E || {}; P = c.P || {}; WR = c.WR || []; cur = c.cur || 'all'; }
+  if (Api.signedIn()) { mode = 'online'; gate(VAULT ? 'pin' : 'setup'); sync(); }
   else gate('signin');
 }
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

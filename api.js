@@ -25,11 +25,17 @@ window.Api = (() => {
     return j;
   }
 
+  function device() {
+    const u = navigator.userAgent;
+    const os = /Android/.test(u) ? 'Android' : /iPhone|iPad/.test(u) ? 'iPhone/iPad' : /Windows/.test(u) ? 'Windows' : /Mac/.test(u) ? 'Mac' : /Linux/.test(u) ? 'Linux' : 'altro';
+    const br = /Edg\//.test(u) ? 'Edge' : /Chrome\//.test(u) ? 'Chrome' : /Firefox\//.test(u) ? 'Firefox' : /Safari\//.test(u) ? 'Safari' : 'browser';
+    return br + ' su ' + os;
+  }
   async function loginWith(idToken) {
-    const j = await call('login', { idToken });
+    const j = await call('login', { idToken, device: device() });
     session = j.session;
     try { localStorage.setItem(KEY, session); } catch (e) {}
-    return j.me;
+    return j;
   }
 
   // Google's own "Sign in with Google" button, drawn into el.
@@ -39,7 +45,7 @@ window.Api = (() => {
     google.accounts.id.initialize({
       client_id: C().CLIENT_ID,
       callback: async resp => {
-        try { const m = await loginWith(resp.credential); listener('login', m); }
+        try { const j = await loginWith(resp.credential); listener('login', j); }
         catch (e) { listener('loginerror', e); }
       },
       auto_select: false,
@@ -57,14 +63,24 @@ window.Api = (() => {
 
   async function logout() {
     try { if (session) await call('logout'); } catch (e) {}
+    forget();
+  }
+  function forget() {
     session = null;
     try { localStorage.removeItem(KEY); } catch (e) {}
     if (window.google?.accounts?.id) google.accounts.id.disableAutoSelect();
   }
+  // The Google library is loaded without an inline handler (blocked by the CSP): wait for it.
+  const wait = setInterval(() => { if (window.google?.accounts?.id) { clearInterval(wait); gisLoaded(); } }, 100);
+  setTimeout(() => { clearInterval(wait); if (!gisReady) listener('noconfig'); }, 20000);
 
   return {
-    configured, signedIn, gisLoaded, renderButton, logout,
-    sync: changes => call('sync', { changes }),
+    configured, signedIn, renderButton, logout, forget,
+    sync: (changes, wraps) => call('sync', { changes, wraps }),
+    setVault: (vault, replace) => call('setVault', { vault, replace: !!replace }),
+    approve: (email, fp) => call('approve', { email, fp }),
+    log: () => call('log'),
+    logoutAll: () => call('logoutAll'),
     invite: (name, email, appUrl) => call('invite', { name, email, appUrl }),
     revoke: email => call('revoke', { email }),
     onState: f => { listener = f; }
